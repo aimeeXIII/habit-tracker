@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import functools
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, TypeVar
 
 import click
@@ -23,6 +25,7 @@ from habit_tracker.db.migrate import run_migrations
 from habit_tracker.db.models import Completion, User
 from habit_tracker.errors import ConflictError, HabitTrackerError, ValidationError
 from habit_tracker.services import completions as completions_service
+from habit_tracker.services import export as export_service
 from habit_tracker.services import habits as habits_service
 from habit_tracker.services import stats as stats_service
 from habit_tracker.services import users as users_service
@@ -427,6 +430,66 @@ def demo(obj: CliContext) -> None:
             + ", ".join(escape(name) for name in skipped)
         )
     console.print("[dim]Посмотрите: habit list · habit today · habit stats[/dim]")
+
+
+@cli.command("export")
+@click.option(
+    "--format", "fmt", type=click.Choice(["json", "csv"]), default="json", show_default=True,
+    help="Формат выгрузки",
+)
+@click.option(
+    "--output", "-o", type=click.Path(dir_okay=False), default=None,
+    help="Файл выгрузки (без него JSON печатается в stdout; "
+    "для CSV по умолчанию habit-tracker.csv)",
+)
+@click.pass_obj
+@cli_errors
+def export_cmd(obj: CliContext, fmt: str, output: str | None) -> None:
+    """Выгрузить привычки и отметки: JSON-бэкап или CSV для таблиц."""
+    with obj.db.session() as session:
+        user = _local_user(session, obj)
+        if fmt == "json":
+            payload = export_service.export_user_data(session, user)
+            text = export_service.dumps_export(payload)
+            if output:
+                target = Path(output)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text + "\n", encoding="utf-8")
+                console.print(
+                    f"[green]✓[/green] Экспорт JSON: {escape(str(target))} "
+                    f"({len(payload['habits'])} привычек)"
+                )
+            else:
+                click.echo(text)
+        else:
+            target = Path(output) if output else Path("habit-tracker.csv")
+            habits_path, completions_path = export_service.write_csv_export(
+                session, user, target
+            )
+            console.print(
+                f"[green]✓[/green] Экспорт CSV: {escape(str(habits_path))} "
+                f"и {escape(str(completions_path))}"
+            )
+
+
+@cli.command("import")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False))
+@click.pass_obj
+@cli_errors
+def import_cmd(obj: CliContext, path: str) -> None:
+    """Импортировать привычки и отметки из JSON-экспорта."""
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValidationError(f"Не удалось прочитать файл импорта: {exc}") from exc
+    with obj.db.session() as session:
+        user = _local_user(session, obj)
+        result = export_service.import_user_data(session, user, payload)
+    console.print(
+        f"[green]✓[/green] Импорт завершён: привычек создано {result.habits_created}, "
+        f"пропущено {result.habits_skipped}; отметок добавлено "
+        f"{result.completions_created}, пропущено {result.completions_skipped}"
+    )
 
 
 if __name__ == "__main__":  # pragma: no cover

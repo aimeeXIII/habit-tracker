@@ -37,6 +37,7 @@ MAX_EMOJI_LENGTH = 16
 
 class AddHabit(StatesGroup):
     name = State()
+    description = State()
     days = State()
     times = State()  # выбор времени кнопками
     times_custom = State()  # ручной ввод времени текстом
@@ -67,6 +68,25 @@ async def process_name(message: Message, state: FSMContext) -> None:
         )
         return
     await state.update_data(name=name)
+    await state.set_state(AddHabit.description)
+    await message.answer(views.ask_description_text(), reply_markup=cancel_kb())
+
+
+async def process_description(message: Message, state: FSMContext) -> None:
+    raw = (message.text or "").strip()
+    if raw in {"-", "—"}:
+        description: str | None = None
+    elif len(raw) > habits_service.MAX_DESCRIPTION_LENGTH:
+        await message.answer(
+            f"⚠️ Описание слишком длинное: максимум "
+            f"{habits_service.MAX_DESCRIPTION_LENGTH} символов. Попробуйте ещё раз "
+            "или отправьте «-», чтобы пропустить:",
+            reply_markup=cancel_kb(),
+        )
+        return
+    else:
+        description = raw or None
+    await state.update_data(description=description)
     await state.set_state(AddHabit.days)
     await message.answer(views.ask_days_text(), reply_markup=wizard_days_preset_kb())
 
@@ -224,7 +244,9 @@ async def process_emoji(message: Message, state: FSMContext) -> None:
     await state.set_state(AddHabit.confirm)
     data = await state.get_data()
     await message.answer(
-        views.wizard_summary_text(data["name"], data["days"], data["times"], emoji),
+        views.wizard_summary_text(
+            data["name"], data["days"], data["times"], emoji, data.get("description")
+        ),
         reply_markup=wizard_confirm_kb(),
     )
 
@@ -238,6 +260,7 @@ async def wizard_save(
             session,
             user,
             data.get("name", ""),
+            description=data.get("description"),
             days_of_week=data.get("days"),
             reminder_times=data.get("times"),
             emoji=data.get("emoji"),
@@ -276,6 +299,7 @@ def build_router() -> Router:
     router.callback_query.register(cb_wizard_start, F.data == "wizard:start")
 
     router.message.register(process_name, AddHabit.name, F.text, not_command)
+    router.message.register(process_description, AddHabit.description, F.text, not_command)
 
     router.callback_query.register(days_all, AddHabit.days, F.data == "wizard:days:all")
     router.callback_query.register(days_weekdays, AddHabit.days, F.data == "wizard:days:weekdays")

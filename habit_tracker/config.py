@@ -22,6 +22,9 @@ DEFAULT_DATABASE_URL = "sqlite:///./data/habit_tracker.db"
 DEFAULT_TIMEZONE = "Europe/Moscow"
 DEFAULT_TICK_SECONDS = 20
 MIN_TICK_SECONDS = 5
+DEFAULT_WEEKLY_DIGEST_TIME = "19:00"
+DEFAULT_API_HOST = "127.0.0.1"
+DEFAULT_API_PORT = 8000
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,10 @@ class Settings:
     default_timezone: str
     log_level: str
     scheduler_tick_seconds: int
+    weekly_digest_time: str = DEFAULT_WEEKLY_DIGEST_TIME
+    api_host: str = DEFAULT_API_HOST
+    api_port: int = DEFAULT_API_PORT
+    api_token: str = ""
 
     @property
     def has_telegram_token(self) -> bool:
@@ -60,6 +67,11 @@ def get_settings() -> Settings:
         scheduler_tick_seconds=_read_int(
             "SCHEDULER_TICK_SECONDS", DEFAULT_TICK_SECONDS, MIN_TICK_SECONDS
         ),
+        # Пустая строка или «off» выключает недельные сводки.
+        weekly_digest_time=os.getenv("WEEKLY_DIGEST_TIME", DEFAULT_WEEKLY_DIGEST_TIME).strip(),
+        api_host=os.getenv("API_HOST", "").strip() or DEFAULT_API_HOST,
+        api_port=_read_int("API_PORT", DEFAULT_API_PORT, 1),
+        api_token=os.getenv("API_TOKEN", "").strip(),
     )
 
 

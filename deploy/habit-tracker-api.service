@@ -1,0 +1,24 @@
+[Unit]
+Description=Habit Tracker REST API (FastAPI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=habit
+Group=habit
+WorkingDirectory=/opt/habit-tracker
+EnvironmentFile=/opt/habit-tracker/.env
+Environment=API_HOST=127.0.0.1
+Environment=API_PORT=8000
+ExecStart=/opt/habit-tracker/.venv/bin/habit-api
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/habit-tracker/data
+
+[Install]
+WantedBy=multi-user.target

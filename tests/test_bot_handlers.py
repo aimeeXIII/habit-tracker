@@ -23,7 +23,7 @@ from sqlalchemy import func, select
 
 from habit_tracker.bot.main import create_bot, create_dispatcher
 from habit_tracker.db.base import Database
-from habit_tracker.db.models import Completion, Habit, User
+from habit_tracker.db.models import Completion, Habit, NotificationLog, Snooze, User
 from habit_tracker.services import habits as habits_service
 from habit_tracker.utils.time import local_today
 
@@ -108,14 +108,17 @@ async def test_help_and_menu_commands(app):
 async def test_add_wizard_creates_habit(app):
     await app.send("/start")
     requests = await app.send("/add")
-    assert "Шаг 1 из 4" in " ".join(sent_texts(requests))
+    assert "Шаг 1 из 5" in " ".join(sent_texts(requests))
 
     requests = await app.send("Читать 20 минут")
-    assert "Шаг 2 из 4" in " ".join(sent_texts(requests))
+    assert "Шаг 2 из 5" in " ".join(sent_texts(requests))
+
+    requests = await app.send("20 минут перед сном")
+    assert "Шаг 3 из 5" in " ".join(sent_texts(requests))
     assert "wizard:days:all" in callback_data_of(last_markup(requests, "SendMessage"))
 
     requests = await app.click("wizard:days:all")
-    assert "Шаг 3 из 4" in " ".join(edited_texts(requests))
+    assert "Шаг 4 из 5" in " ".join(edited_texts(requests))
     picker = callback_data_of(last_markup(requests, "EditMessageText"))
     for expected in (
         "wiztime:toggle:09:00",
@@ -131,12 +134,13 @@ async def test_add_wizard_creates_habit(app):
     requests = await app.click("wiztime:toggle:20:00")
     assert "wiztime:toggle:20:00" in callback_data_of(last_markup(requests, "EditMessageText"))
     requests = await app.click("wiztime:done")
-    assert "Шаг 4 из 4" in " ".join(edited_texts(requests))
+    assert "Шаг 5 из 5" in " ".join(edited_texts(requests))
 
     requests = await app.send("-")
     summary = " ".join(sent_texts(requests))
     assert "Проверьте привычку" in summary
     assert "Читать 20 минут" in summary
+    assert "20 минут перед сном" in summary
     assert "09:00, 20:00" in summary
     assert "wizard:save" in callback_data_of(last_markup(requests, "SendMessage"))
 
@@ -149,6 +153,7 @@ async def test_add_wizard_creates_habit(app):
     with app.db.session() as session:
         habit = session.scalars(select(Habit)).one()
         assert habit.name == "Читать 20 минут"
+        assert habit.description == "20 минут перед сном"
         assert habit.days_of_week == [0, 1, 2, 3, 4, 5, 6]
         assert habit.reminder_times == ["09:00", "20:00"]
         assert habit.emoji == "🎯"
@@ -158,6 +163,7 @@ async def test_add_wizard_custom_days_and_emoji(app):
     await app.send("/start")
     await app.send("/add")
     await app.send("Пить воду")
+    await app.send("-")  # описание пропускаем
 
     requests = await app.click("wizard:days:custom")
     assert "wizard:toggle:0" in callback_data_of(last_markup(requests, "EditMessageText"))
@@ -165,10 +171,10 @@ async def test_add_wizard_custom_days_and_emoji(app):
     await app.click("wizard:toggle:0")
     await app.click("wizard:toggle:2")
     requests = await app.click("wizard:days:done")
-    assert "Шаг 3 из 4" in " ".join(edited_texts(requests))
+    assert "Шаг 4 из 5" in " ".join(edited_texts(requests))
 
     requests = await app.click("wiztime:none")  # без напоминаний
-    assert "Шаг 4 из 4" in " ".join(edited_texts(requests))
+    assert "Шаг 5 из 5" in " ".join(edited_texts(requests))
     await app.send("💧")
     requests = await app.click("wizard:save")
     assert "Привычка создана" in " ".join(edited_texts(requests))
@@ -188,6 +194,12 @@ async def test_add_wizard_validation_and_cancel(app):
     assert "Название должно быть" in " ".join(sent_texts(requests))
 
     await app.send("Читать")
+    # слишком длинное описание — ошибка, состояние не меняется
+    requests = await app.send("x" * 501)
+    assert "Описание слишком длинное" in " ".join(sent_texts(requests))
+    requests = await app.send("-")  # пропускаем описание
+    assert "Шаг 3 из 5" in " ".join(sent_texts(requests))
+
     await app.click("wizard:days:all")
 
     # «Готово» без выбранного времени — подсказка, состояние не меняется
@@ -199,7 +211,7 @@ async def test_add_wizard_validation_and_cancel(app):
     requests = await app.send("25:00")
     assert "Некорректное время" in " ".join(sent_texts(requests))
     requests = await app.click("wiztime:back")
-    assert "Шаг 3 из 4" in " ".join(edited_texts(requests))
+    assert "Шаг 4 из 5" in " ".join(edited_texts(requests))
 
     await app.click("wiztime:none")
     await app.send("-")  # эмодзи по умолчанию → экран подтверждения
@@ -220,6 +232,7 @@ async def test_add_wizard_duplicate_name_returns_to_name_step(app):
     async def create_via_wizard(name: str):
         await app.send("/add")
         await app.send(name)
+        await app.send("-")  # описание пропускаем
         await app.click("wizard:days:all")
         await wizard_quick_times(app, "09:00")
         await app.send("-")
@@ -229,10 +242,10 @@ async def test_add_wizard_duplicate_name_returns_to_name_step(app):
     requests = await create_via_wizard("читать")
     edited = " ".join(edited_texts(requests))
     assert "уже существует" in edited
-    assert "Шаг 1 из 4" in edited  # вернулись к вводу названия
+    assert "Шаг 1 из 5" in edited  # вернулись к вводу названия
 
     requests = await app.send("Читать 2")
-    assert "Шаг 2 из 4" in " ".join(sent_texts(requests))
+    assert "Шаг 2 из 5" in " ".join(sent_texts(requests))
     await app.click("wizard:cancel")
 
     with app.db.session() as session:
@@ -545,6 +558,7 @@ async def test_wizard_custom_days_none_alert_and_non_text_fallback(app):
     assert "Название должно быть" in " ".join(sent_texts(requests))
 
     await app.send("Привычка")
+    await app.send("-")  # описание пропускаем
     await app.click("wizard:days:custom")
     requests = await app.click("wizard:days:none")
     assert any("хотя бы один" in answer for answer in callback_answers(requests))
@@ -594,11 +608,12 @@ async def test_times_with_spaces_accepted(app):
     await app.send("/start")
     await app.send("/add")
     await app.send("Пить воду")
+    await app.send("-")
     await app.click("wizard:days:all")
     await app.click("wiztime:custom")
 
     requests = await app.send("09 :00, 20: 00")
-    assert "Шаг 4 из 4" in " ".join(sent_texts(requests))  # время принято
+    assert "Шаг 5 из 5" in " ".join(sent_texts(requests))  # время принято
 
     await app.send("-")
     requests = await app.click("wizard:save")
@@ -613,11 +628,12 @@ async def test_times_custom_formats_via_wizard(app):
     await app.send("/start")
     await app.send("/add")
     await app.send("Зарядка")
+    await app.send("-")
     await app.click("wizard:days:all")
     await app.click("wiztime:custom")
 
     requests = await app.send("9 утра, 9 вечера")
-    assert "Шаг 4 из 4" in " ".join(sent_texts(requests))
+    assert "Шаг 5 из 5" in " ".join(sent_texts(requests))
     requests = await app.send("🧘")
     summary = " ".join(sent_texts(requests))
     assert "09:00" in summary and "21:00" in summary
@@ -705,3 +721,116 @@ async def test_restore_conflict_alert(app):
     assert any("уже существует" in answer for answer in callback_answers(requests))
     with app.db.session() as session:
         assert session.get(Habit, old_id).is_active is False
+
+
+async def test_edit_description_flow(app):
+    await app.send("/start")
+    habit_id = app.create_habit("Привычка")
+
+    requests = await app.click(f"habit:edit:{habit_id}")
+    assert f"habit:edit_desc:{habit_id}" in callback_data_of(
+        last_markup(requests, "EditMessageText")
+    )
+
+    await app.click(f"habit:edit_desc:{habit_id}")
+    requests = await app.send("Пить 2 литра воды")
+    text = " ".join(sent_texts(requests))
+    assert "Сохранено" in text
+    assert "Пить 2 литра воды" in text
+    with app.db.session() as session:
+        assert session.get(Habit, habit_id).description == "Пить 2 литра воды"
+
+    # слишком длинное описание — ошибка, состояние не сбрасывается
+    await app.click(f"habit:edit_desc:{habit_id}")
+    requests = await app.send("x" * 501)
+    assert "Описание слишком длинное" in " ".join(sent_texts(requests))
+
+    # «-» очищает описание
+    requests = await app.send("-")
+    assert "Сохранено" in " ".join(sent_texts(requests))
+    with app.db.session() as session:
+        assert session.get(Habit, habit_id).description is None
+
+
+async def test_reminder_snooze_and_skip_buttons(app):
+    await app.send("/start")
+    habit_id = app.create_habit("Вода", reminder_times=["09:00", "13:00"])
+    with app.db.session() as session:
+        user = session.scalars(select(User).where(User.telegram_id == USER_ID)).one()
+        today = local_today(user.timezone)
+    message_text = "⏰ Напоминание\n\n💧 Вода\nПора выполнить привычку!"
+
+    # 😴 +15 мин
+    requests = await app.click(
+        f"notif:snooze:{habit_id}:{today.isoformat()}", message_text=message_text
+    )
+    edited = " ".join(edited_texts(requests))
+    assert "Отложено" in edited and "напомню в" in edited
+    assert any("Напомню позже" in answer for answer in callback_answers(requests))
+    with app.db.session() as session:
+        snoozes = session.scalars(select(Snooze)).all()
+        assert len(snoozes) == 1
+        assert snoozes[0].habit_id == habit_id
+        assert snoozes[0].sent_at is None
+
+    # ⏭ Пропустить сегодня
+    requests = await app.click(
+        f"notif:skip:{habit_id}:{today.isoformat()}", message_text=message_text
+    )
+    assert "Пропущено сегодня" in " ".join(edited_texts(requests))
+    assert any("без напоминаний" in answer for answer in callback_answers(requests))
+    with app.db.session() as session:
+        logs = session.scalars(select(NotificationLog)).all()
+        assert {log.status for log in logs} == {"skipped"}
+        assert {log.reminder_time for log in logs} == {"09:00", "13:00"}
+
+    # битые кнопки
+    requests = await app.click("notif:snooze:abc")
+    assert any("Некорректная" in answer for answer in callback_answers(requests))
+    requests = await app.click("notif:skip:1:not-a-date")
+    assert any("Некорректная" in answer for answer in callback_answers(requests))
+
+
+async def test_reminder_snooze_when_already_done(app):
+    await app.send("/start")
+    habit_id = app.create_habit("Вода")
+    with app.db.session() as session:
+        user = session.scalars(select(User).where(User.telegram_id == USER_ID)).one()
+        today = local_today(user.timezone)
+
+    await app.click(f"notif:done:{habit_id}:{today.isoformat()}", message_text="x")
+    requests = await app.click(
+        f"notif:snooze:{habit_id}:{today.isoformat()}", message_text="x"
+    )
+    assert any("уже отмечена" in answer for answer in callback_answers(requests))
+
+
+async def test_reminder_keyboard_has_all_actions(app):
+    await app.send("/start")
+    habit_id = app.create_habit("Вода", reminder_times=["09:00"])
+    with app.db.session() as session:
+        user = session.scalars(select(User).where(User.telegram_id == USER_ID)).one()
+        today = local_today(user.timezone)
+
+    requests = await app.click(f"habit:open:{habit_id}")
+    card_data = callback_data_of(last_markup(requests, "EditMessageText"))
+    assert f"habit:toggle:{habit_id}" in card_data
+
+    from habit_tracker.bot.keyboards import reminder_kb
+    from habit_tracker.services.notifications import DueNotification
+
+    due = DueNotification(
+        habit_id=habit_id,
+        user_id=user.id,
+        telegram_id=USER_ID,
+        channel="telegram",
+        habit_name="Вода",
+        emoji="💧",
+        reminder_time="09:00",
+        local_date=today,
+        timezone="UTC",
+    )
+    data = callback_data_of(reminder_kb(due))
+    assert f"notif:done:{habit_id}:{today.isoformat()}" in data
+    assert f"notif:snooze:{habit_id}:{today.isoformat()}" in data
+    assert f"notif:skip:{habit_id}:{today.isoformat()}" in data

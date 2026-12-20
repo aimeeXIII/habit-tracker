@@ -22,15 +22,15 @@
 | Слой | Модули | Ответственность |
 |------|--------|-----------------|
 | Конфигурация | `config.py` | чтение окружения/`.env`, типизированный `Settings` |
-| Данные | `db/base.py`, `db/models.py`, `db/migrate.py`, `migrations/` | движок, сессии, ORM-модели, миграции Alembic |
-| Домен | `services/users.py`, `habits.py`, `completions.py`, `stats.py`, `notifications.py` | валидация, правила, запросы, расчёты |
-| Время | `utils/time.py` | UTC ↔ локальное время, разбор расписания |
-| Планировщик | `scheduler.py` (CLI-тик), `bot/notifications.py` (асинхронный тик бота) | поиск сработавших напоминаний, доставка, журнал |
+| Данные | `db/base.py`, `db/models.py`, `db/migrate.py`, `migrations/` | движок, сессии, ORM-модели (включая `snoozes`, `weekly_digest_logs`), миграции Alembic |
+| Домен | `services/users.py`, `habits.py`, `completions.py`, `stats.py`, `notifications.py`, `digests.py`, `export.py` | валидация, правила, запросы, расчёты, экспорт/импорт |
+| Время | `utils/time.py` | UTC ↔ локальное время, разбор расписания и форматов времени |
+| Планировщик | `scheduler.py` (CLI-тик), `bot/notifications.py` (асинхронный тик бота) | напоминания, отложенные напоминания, недельные сводки |
 | Форматирование | `formatting.py` (общее), `cli/render.py`, `bot/views.py` | русскоязычные тексты, таблицы Rich, HTML-сообщения |
-| Интерфейсы | `cli/` (Click + Rich), `bot/` (aiogram 3) | команды, кнопки, FSM-мастер, middleware |
+| Интерфейсы | `cli/` (Click + Rich), `bot/` (aiogram 3), `api/` (FastAPI) | команды, кнопки, FSM-мастер, middleware, HTTP-эндпоинты |
 
 Зависимости направлены только «сверху вниз»: интерфейсы → сервисы → модели. Обратных
-импортов из сервисов в CLI/бота нет (это проверяется в том числе структурой пакетов).
+импортов из сервисов в CLI/бота/API нет (это проверяется в том числе структурой пакетов).
 
 ## Поток команды CLI
 
@@ -77,18 +77,39 @@ Telegram → Dispatcher (aiogram 3)
 ```text
 APScheduler (каждые SCHEDULER_TICK_SECONDS)
   ├─ CLI: BlockingScheduler → scheduler.process_due(session, now_utc, channel="cli", sender)
-  └─ Bot: AsyncIOScheduler  → bot.notifications.dispatch_due_notifications(bot, db, now_utc)
-        ├─ notifications.get_due_notifications(session, now_utc, channels=(...))
-        │     активна ∧ канал совпадает ∧ ЧЧ:ММ локального времени в reminder_times
-        │     ∧ день недели в расписании ∧ нет отметки за сегодня ∧ нет sent-лога
-        ├─ отправка: CLI — панель Rich + bell; бот — bot.send_message с кнопкой «Выполнено»
-        ├─ notifications.record_notification(session, due, status, error)
-        └─ TickResult(due, status, error) — для логов и тестов
+  └─ Bot: AsyncIOScheduler  → два задания:
+        ├─ due-notifications → bot.notifications.dispatch_due_notifications(bot, db, now_utc)
+        │     ├─ notifications.get_due_notifications(...)  — обычные напоминания
+        │     │     активна ∧ канал совпадает ∧ ЧЧ:ММ локального времени в reminder_times
+        │     │     ∧ день недели в расписании ∧ нет отметки ∧ нет sent/skipped-лога
+        │     ├─ notifications.get_due_snoozes(...)        — отложенные («😴 +15 мин»)
+        │     │     snoozes.sent_at IS NULL ∧ remind_at <= now ∧ активна ∧ не выполнено
+        │     ├─ отправка: CLI — панель Rich + bell; бот — bot.send_message с кнопками
+        │     │     [✅ Выполнено] [😴 +15 мин] [⏭ Пропустить сегодня]
+        │     ├─ notifications.record_notification(...) / mark_snooze_sent(...)
+        │     └─ TickResult(due, status, error) — для логов и тестов
+        └─ weekly-digests → bot.notifications.dispatch_weekly_digests(bot, db, now_utc)
+              ├─ digests.get_due_digests(...)  — воскресенье, локальное ЧЧ:ММ = WEEKLY_DIGEST_TIME,
+              │     есть активная привычка, сводки за этот день ещё нет
+              ├─ views.weekly_digest_text(stats.overview(...))
+              └─ digests.record_digest(...) — журнал weekly_digest_logs (UNIQUE user+дата)
 ```
 
-Кнопка под напоминанием несёт `notif:done:<habit_id>:<YYYY-MM-DD>` — дата фиксируется
-в callback-данных, поэтому отметка всегда попадает в тот день, за который пришло
-напоминание. Повторное нажатие и архивная привычка обрабатываются отдельными ветками.
+Кнопки под напоминанием несут `notif:<action>:<habit_id>:<YYYY-MM-DD>` — дата
+фиксируется в callback-данных, поэтому отметка всегда попадает в тот день, за который
+пришло напоминание. «Пропустить сегодня» пишет `skipped` во все времена напоминаний
+привычки на сегодня (`notifications.skip_today`), и планировщик считает их
+обработанными; «Отложить» создаёт строку в `snoozes` (повтор через 15 минут, с
+проверкой «ещё не выполнено» и повтором при сбое отправки).
+
+## REST API
+
+`api/main.py` — тонкий слой над сервисами: `create_app()` открывает `Database`,
+применяет миграции, поднимает FastAPI, регистрирует обработчики доменных ошибок
+(`ValidationError` → 422, `NotFoundError` → 404, `ConflictError` → 409) и маршруты.
+Пользователь определяется заголовком `X-User-Telegram-Id` (иначе — локальный
+пользователь CLI); опциональный `API_TOKEN` включает проверку `X-API-Key`.
+Каждый эндпоинт работает в собственной единице работы `with db.session()` — как CLI.
 
 ## Ключевые решения
 
@@ -99,7 +120,10 @@ APScheduler (каждые SCHEDULER_TICK_SECONDS)
 | Локальные даты (`completed_on`, `start_date`, `sent_on`) | «День» привычки — это день календаря пользователя в его часовом поясе, а не UTC-сутки. |
 | JSON-колонки для дней и времён | Простой переносимый тип (SQLite → PostgreSQL), не нужны дочерние таблицы; списки всегда заменяются целиком, без in-place мутаций. |
 | Уникальность названия проверяется в Python (`casefold`) | SQLite `lower()` не работает с кириллицей; `casefold` одинаково ведёт себя в обеих СУБД. |
-| Журнал напоминаний с уникальным ключом | Идемпотентность после рестарта; `failed`-запись не блокирует повтор в пределах минуты, `sent` — блокирует навсегда. |
+| Журнал напоминаний с уникальным ключом | Идемпотентность после рестарта; `failed`-запись не блокирует повтор в пределах минуты, `sent`/`skipped` — блокируют навсегда. |
+| Отложенные напоминания — отдельная таблица `snoozes` | Не ломает ключ `notification_logs` (время может не совпадать с `reminder_times`); сбой отправки оставляет строку неотправленной и повторяется на следующем тике. |
+| Импорт идемпотентен по имени (учитывая архивные) | Повторный `habit import` того же бэкапа ничего не дублирует; конфликты и битые записи пропускаются со счётчиками. |
+| REST API — фабрика `create_app()` | Тесты создают приложение с временной БД и без сети (`TestClient`), а `habit-api` поднимает его через Uvicorn. |
 | Канал доставки выводится из пользователя | Telegram-пользователь (`telegram_id IS NOT NULL`) получает напоминания в боте, локальный — в `habit watch`; пересечений нет. |
 | Сервисы делают `flush`, коммит — на границе единицы работы | `Database.session()` коммитит при успехе и откатывает при исключении; хендлеры и команды не управляют транзакциями вручную. |
 | `start_date` — колонка привычки | Статистика не зависит от момента создания записи и переживает смену часового пояса без пересчёта истории. |

@@ -202,8 +202,15 @@ def habit_stats_kb(habit_id: int) -> InlineKeyboardMarkup:
 
 
 def reminder_kb(due: DueNotification) -> InlineKeyboardMarkup:
+    date_part = due.local_date.isoformat()
     return _kb(
-        [[_btn("✅ Выполнено", f"notif:done:{due.habit_id}:{due.local_date.isoformat()}")]]
+        [
+            [_btn("✅ Выполнено", f"notif:done:{due.habit_id}:{date_part}")],
+            [
+                _btn("😴 +15 мин", f"notif:snooze:{due.habit_id}:{date_part}"),
+                _btn("⏭ Пропустить сегодня", f"notif:skip:{due.habit_id}:{date_part}"),
+            ],
+        ]
     )
 
 
@@ -217,9 +224,10 @@ def edit_menu_kb(habit_id: int) -> InlineKeyboardMarkup:
                 _btn("😀 Эмодзи", f"habit:edit_emoji:{habit_id}"),
             ],
             [
+                _btn("📝 Описание", f"habit:edit_desc:{habit_id}"),
                 _btn("🕘 Напоминания", f"habit:edit_times:{habit_id}"),
-                _btn("📅 Дни недели", f"habit:edit_days:{habit_id}"),
             ],
+            [_btn("📅 Дни недели", f"habit:edit_days:{habit_id}")],
             [_btn("⬅️ Назад", f"habit:open:{habit_id}")],
         ]
     )

@@ -81,6 +81,9 @@ class Habit(Base):
     notification_logs: Mapped[list[NotificationLog]] = relationship(
         back_populates="habit", cascade="all, delete-orphan", passive_deletes=True
     )
+    snoozes: Mapped[list[Snooze]] = relationship(
+        back_populates="habit", cascade="all, delete-orphan", passive_deletes=True
+    )
 
     def is_scheduled_on(self, day: date) -> bool:
         """Запланирована ли привычка на указанную дату."""
@@ -154,3 +157,45 @@ class NotificationLog(Base):
             f"NotificationLog(habit_id={self.habit_id}, time={self.reminder_time!r}, "
             f"date={self.sent_on}, channel={self.channel!r}, status={self.status!r})"
         )
+
+
+class Snooze(Base):
+    """Отложенное напоминание («😴 +15 мин» под сообщением)."""
+
+    __tablename__ = "snoozes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    habit_id: Mapped[int] = mapped_column(
+        ForeignKey("habits.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Момент, когда нужно напомнить повторно (naive UTC).
+    remind_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    habit: Mapped[Habit] = relationship(back_populates="snoozes")
+
+    def __repr__(self) -> str:  # pragma: no cover - отладочное
+        return (
+            f"Snooze(habit_id={self.habit_id}, remind_at={self.remind_at}, "
+            f"sent_at={self.sent_at})"
+        )
+
+
+class WeeklyDigestLog(Base):
+    """Журнал недельных сводок: одна сводка на пользователя в воскресенье."""
+
+    __tablename__ = "weekly_digest_logs"
+    __table_args__ = (
+        UniqueConstraint("user_id", "digest_on", name="uq_weekly_digest_once"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    digest_on: Mapped[date] = mapped_column(Date, nullable=False)
+    sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+    def __repr__(self) -> str:  # pragma: no cover - отладочное
+        return f"WeeklyDigestLog(user_id={self.user_id}, digest_on={self.digest_on})"

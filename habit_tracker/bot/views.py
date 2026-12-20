@@ -186,25 +186,33 @@ def reminder_text(due: DueNotification) -> str:
 def ask_name_text() -> str:
     return (
         "➕ <b>Новая привычка</b>\n\n"
-        "<b>Шаг 1 из 4.</b> Напишите название привычки (до 100 символов).\n"
+        "<b>Шаг 1 из 5.</b> Напишите название привычки (до 100 символов).\n"
         "<i>Например: Читать 20 минут</i>"
+    )
+
+
+def ask_description_text() -> str:
+    return (
+        "<b>Шаг 2 из 5.</b> Добавьте описание привычки (необязательно, до 500 символов).\n\n"
+        "<i>Например: 20 минут перед сном, телефон в другой комнате</i>\n"
+        "Отправьте <code>-</code>, чтобы пропустить."
     )
 
 
 def ask_days_text() -> str:
     return (
-        "<b>Шаг 2 из 4.</b> В какие дни недели выполнять привычку?\n\n"
+        "<b>Шаг 3 из 5.</b> В какие дни недели выполнять привычку?\n\n"
         "Выберите вариант на кнопках ниже."
     )
 
 
 def choose_days_text() -> str:
-    return "<b>Шаг 2 из 4.</b> Отметьте нужные дни недели и нажмите «Готово ➡️»."
+    return "<b>Шаг 3 из 5.</b> Отметьте нужные дни недели и нажмите «Готово ➡️»."
 
 
 def ask_times_text() -> str:
     return (
-        "<b>Шаг 3 из 4.</b> Во сколько напоминать?\n\n"
+        "<b>Шаг 4 из 5.</b> Во сколько напоминать?\n\n"
         "Выберите время на кнопках (можно несколько) или нажмите «✏️ Своё время».\n"
         "Без напоминаний — «🚫 Без напоминаний»."
     )
@@ -224,21 +232,24 @@ def ask_times_custom_text() -> str:
 
 def ask_emoji_text() -> str:
     return (
-        "<b>Шаг 4 из 4.</b> Эмодзи для привычки?\n\n"
+        "<b>Шаг 5 из 5.</b> Эмодзи для привычки?\n\n"
         "Отправьте один эмодзи (например, 📚) или <code>-</code>, чтобы оставить 🎯."
     )
 
 
 def wizard_summary_text(
-    name: str, days: Sequence[int], times: Sequence[str], emoji: str
+    name: str,
+    days: Sequence[int],
+    times: Sequence[str],
+    emoji: str,
+    description: str | None = None,
 ) -> str:
-    return (
-        "<b>Проверьте привычку</b>\n\n"
-        f"{escape(emoji)} <b>{escape(name)}</b>\n"
-        f"📅 {escape(format_days(days))}\n"
-        f"⏰ {escape(format_times(times))}\n\n"
-        "Сохранить?"
-    )
+    lines = [f"{escape(emoji)} <b>{escape(name)}</b>"]
+    if description:
+        lines.append(f"<i>{escape(description)}</i>")
+    lines.append(f"📅 {escape(format_days(days))}")
+    lines.append(f"⏰ {escape(format_times(times))}")
+    return "<b>Проверьте привычку</b>\n\n" + "\n".join(lines) + "\n\nСохранить?"
 
 
 # ── Редактирование привычки ─────────────────────────────────────────────────
@@ -253,6 +264,13 @@ def ask_edit_name_text() -> str:
 
 def ask_edit_emoji_text() -> str:
     return "😀 Отправьте новый эмодзи для привычки (или «-», чтобы вернуть 🎯)."
+
+
+def ask_edit_description_text() -> str:
+    return (
+        "📝 Отправьте новое описание привычки (до 500 символов).\n"
+        "Чтобы убрать описание — отправьте <code>-</code>."
+    )
 
 
 def edit_times_text() -> str:
@@ -302,3 +320,38 @@ def tz_ask_custom_text() -> str:
 
 def tz_done_text(timezone: str) -> str:
     return f"✅ Часовой пояс изменён: <code>{escape(timezone)}</code>"
+
+
+# ── Недельная сводка ────────────────────────────────────────────────────────
+
+def weekly_digest_text(overview: OverviewStats) -> str:
+    lines = [
+        "🗓 <b>Итоги недели</b>",
+        f"<i>{format_date_ru(overview.today)}</i>",
+        "",
+        f"📆 Выполнено за 7 дней: <b>{overview.week_rate}%</b> "
+        f"({overview.week_done} из {overview.week_scheduled})",
+        f"📌 Активных привычек: <b>{overview.active_habits}</b>",
+    ]
+    if overview.best_streak_habit:
+        lines.append(
+            f"🔥 Лучшая серия: <b>{overview.best_current_streak}</b> · "
+            f"{escape(overview.best_streak_habit)}"
+        )
+    if overview.habits:
+        lines.append("")
+        lines.append("<b>По привычкам</b>")
+        for item in overview.habits:
+            lines.append(
+                f"{escape(item.emoji)} <b>{escape(item.name)}</b> — "
+                f"🔥 {item.current_streak} · рекорд {item.longest_streak} · "
+                f"{item.completion_rate}%"
+            )
+    lines.append("")
+    if overview.week_scheduled == 0:
+        lines.append("На этой неделе не было запланированных привычек.")
+    elif overview.week_rate >= 50:
+        lines.append("Так держать! 💪")
+    else:
+        lines.append("Новая неделя — новый старт! 💪")
+    return "\n".join(lines)

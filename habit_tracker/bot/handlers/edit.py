@@ -33,6 +33,7 @@ MAX_EMOJI_LENGTH = 16
 
 class EditHabit(StatesGroup):
     name = State()
+    description = State()
     emoji = State()
     times_picker = State()  # выбор времени кнопками
     times = State()  # ручной ввод времени текстом
@@ -105,6 +106,55 @@ async def msg_edit_name(
             reply_markup=edit_cancel_kb(),
         )
         return
+    item = stats_service.habit_stats(session, habit)
+    await state.clear()
+    await message.answer(_saved_card_text(item), reply_markup=habit_card_kb(item))
+
+
+# ── Описание ────────────────────────────────────────────────────────────────
+
+async def cb_edit_desc(
+    callback: CallbackQuery, state: FSMContext, session: Session, user: User
+) -> None:
+    habit_id = parse_callback_int((callback.data or "").rsplit(":", 1)[-1])
+    if habit_id is None:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+    try:
+        habits_service.get_habit(session, user, habit_id, include_archived=False)
+    except NotFoundError as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
+    await state.set_state(EditHabit.description)
+    await state.update_data(habit_id=habit_id)
+    await edit_screen(callback, views.ask_edit_description_text(), edit_cancel_kb())
+    await callback.answer()
+
+
+async def msg_edit_description(
+    message: Message, state: FSMContext, session: Session, user: User
+) -> None:
+    raw = (message.text or "").strip()
+    if raw in {"-", "—"}:
+        description = ""  # пустая строка очищает описание
+    elif len(raw) > habits_service.MAX_DESCRIPTION_LENGTH:
+        await message.answer(
+            f"⚠️ Описание слишком длинное: максимум "
+            f"{habits_service.MAX_DESCRIPTION_LENGTH} символов.\n\n"
+            f"{views.ask_edit_description_text()}",
+            reply_markup=edit_cancel_kb(),
+        )
+        return
+    else:
+        description = raw
+    data = await state.get_data()
+    try:
+        habit = _habit_from_state(session, user, data)
+    except NotFoundError as exc:
+        await state.clear()
+        await message.answer(f"⚠️ {escape(str(exc))}", reply_markup=menu_kb())
+        return
+    habits_service.update_habit(session, habit, description=description)
     item = stats_service.habit_stats(session, habit)
     await state.clear()
     await message.answer(_saved_card_text(item), reply_markup=habit_card_kb(item))
@@ -333,6 +383,7 @@ def build_router() -> Router:
 
     router.callback_query.register(cb_edit_menu, F.data.startswith("habit:edit:"))
     router.callback_query.register(cb_edit_name, F.data.startswith("habit:edit_name:"))
+    router.callback_query.register(cb_edit_desc, F.data.startswith("habit:edit_desc:"))
     router.callback_query.register(cb_edit_emoji, F.data.startswith("habit:edit_emoji:"))
     router.callback_query.register(cb_edit_times, F.data.startswith("habit:edit_times:"))
     router.callback_query.register(cb_edit_days, F.data.startswith("habit:edit_days:"))
@@ -357,6 +408,7 @@ def build_router() -> Router:
     router.callback_query.register(cb_edit_days_none, EditHabit.days, F.data == "edit:days_none")
 
     router.message.register(msg_edit_name, EditHabit.name, F.text, not_command)
+    router.message.register(msg_edit_description, EditHabit.description, F.text, not_command)
     router.message.register(msg_edit_emoji, EditHabit.emoji, F.text, not_command)
     router.message.register(msg_edit_times, EditHabit.times, F.text, not_command)
     router.message.register(edit_fallback, StateFilter(EditHabit), not_command)

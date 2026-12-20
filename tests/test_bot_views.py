@@ -160,21 +160,33 @@ def test_reminder_text_escapes():
 
 def test_wizard_and_edit_texts(session, make_habit):
     ask = views.ask_name_text()
-    assert "Шаг 1 из 4" in ask
-    assert "Шаг 2 из 4" in views.ask_days_text()
+    assert "Шаг 1 из 5" in ask
+    description = views.ask_description_text()
+    assert "Шаг 2 из 5" in description
+    assert "пропустить" in description.lower()
+    assert "Шаг 3 из 5" in views.ask_days_text()
+    assert "Шаг 3 из 5" in views.choose_days_text()
     ask_times = views.ask_times_text()
-    assert "Шаг 3 из 4" in ask_times
+    assert "Шаг 4 из 5" in ask_times
     assert "кнопк" in ask_times.lower()
     custom_times = views.ask_times_custom_text()
     assert "09:00" in custom_times
     assert "9 утра" in custom_times
     assert "930" in custom_times
-    assert "📚" in views.ask_emoji_text()
+    emoji_prompt = views.ask_emoji_text()
+    assert "Шаг 5 из 5" in emoji_prompt
+    assert "📚" in emoji_prompt
 
     summary = views.wizard_summary_text("<Читать>", [0, 2], ["09:00"], "📚")
     assert "&lt;Читать&gt;" in summary
     assert "Пн, Ср" in summary
     assert "09:00" in summary
+    assert "Сохранить?" in summary
+
+    summary_with_desc = views.wizard_summary_text(
+        "Читать", [0], ["09:00"], "📚", description="<курсив>"
+    )
+    assert "&lt;курсив&gt;" in summary_with_desc
 
     habit = make_habit(name="Читать", start_date=MON)
     item = stats_service.habit_stats(session, habit, today=MON)
@@ -183,7 +195,32 @@ def test_wizard_and_edit_texts(session, make_habit):
     assert "Читать" in menu_text
     assert "новое название" in views.ask_edit_name_text().lower()
     assert "эмодзи" in views.ask_edit_emoji_text().lower()
+    assert "описание" in views.ask_edit_description_text().lower()
     assert "Напоминания" in views.edit_times_text()
+
+
+def test_weekly_digest_text(session, user, make_habit):
+    habit = make_habit(name="Читать", emoji="📚", start_date=date(2026, 1, 5))
+    from habit_tracker.services import completions as completions_service
+
+    completions_service.mark_done(
+        session, habit, day=date(2026, 1, 9), today=date(2026, 1, 10)
+    )
+    session.commit()
+    overview = stats_service.overview(session, user, today=SAT)
+
+    text = views.weekly_digest_text(overview)
+    assert "Итоги недели" in text
+    assert "Выполнено за 7 дней" in text
+    assert "📚 <b>Читать</b>" in text
+    assert "Так держать" in text or "новый старт" in text
+
+
+def test_weekly_digest_text_empty(session, user):
+    overview = stats_service.overview(session, user, today=SAT)
+    text = views.weekly_digest_text(overview)
+    assert "Итоги недели" in text
+    assert "не было запланированных" in text
 
 
 def test_times_keyboards():
