@@ -1,0 +1,12 @@
+services:
+  bot:
+    build: .
+    container_name: habit-tracker-bot
+    env_file:
+      - .env
+    environment:
+      # Внутри контейнера база лежит в примонтированном томе
+      DATABASE_URL: sqlite:////app/data/habit_tracker.db
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
