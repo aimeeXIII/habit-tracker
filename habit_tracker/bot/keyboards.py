@@ -10,7 +10,9 @@ from habit_tracker.formatting import ICON_DONE, ICON_PENDING, WEEKDAYS_SHORT
 from habit_tracker.services.notifications import DueNotification
 from habit_tracker.services.stats import HabitStats, OverviewStats
 
-MAX_BUTTON_NAME = 26
+# Название в кнопке обрезаем заранее: у Telegram лимит 64 байта на callback-кнопку,
+# а кириллица занимает 2 байта на символ (26 символов + эмодзи уже рискованно).
+MAX_BUTTON_NAME = 22
 
 
 def _btn(text: str, callback_data: str) -> InlineKeyboardButton:
@@ -212,10 +214,70 @@ def edit_menu_kb(habit_id: int) -> InlineKeyboardMarkup:
         [
             [
                 _btn("✏️ Название", f"habit:edit_name:{habit_id}"),
-                _btn("🕘 Напоминания", f"habit:edit_times:{habit_id}"),
+                _btn("😀 Эмодзи", f"habit:edit_emoji:{habit_id}"),
             ],
-            [_btn("📅 Дни недели", f"habit:edit_days:{habit_id}")],
+            [
+                _btn("🕘 Напоминания", f"habit:edit_times:{habit_id}"),
+                _btn("📅 Дни недели", f"habit:edit_days:{habit_id}"),
+            ],
             [_btn("⬅️ Назад", f"habit:open:{habit_id}")],
+        ]
+    )
+
+
+# ── Выбор времени напоминаний ───────────────────────────────────────────────
+
+QUICK_TIMES = ("08:00", "09:00", "12:00", "18:00", "20:00", "21:00")
+
+
+def _times_grid(prefix: str, selected: set[str]) -> list[list[InlineKeyboardButton]]:
+    """Кнопки-времена: быстрые пресеты + уже выбранные нестандартные времена."""
+    ordered = list(QUICK_TIMES) + sorted(t for t in selected if t not in QUICK_TIMES)
+    buttons = [
+        _btn(f"{time} ✓" if time in selected else time, f"{prefix}:toggle:{time}")
+        for time in ordered
+    ]
+    return [buttons[i : i + 3] for i in range(0, len(buttons), 3)]
+
+
+def wizard_times_kb(selected: set[str]) -> InlineKeyboardMarkup:
+    rows = _times_grid("wiztime", selected)
+    rows.append(
+        [
+            _btn("✏️ Своё время", "wiztime:custom"),
+            _btn("🚫 Без напоминаний", "wiztime:none"),
+        ]
+    )
+    done = (
+        _btn("Готово ➡️", "wiztime:done")
+        if selected
+        else _btn("Сначала выберите время", "wiztime:done")
+    )
+    rows.append([done])
+    rows.append([_btn("❌ Отмена", "wizard:cancel")])
+    return _kb(rows)
+
+
+def edit_times_kb(selected: set[str]) -> InlineKeyboardMarkup:
+    rows = _times_grid("edittime", selected)
+    rows.append([_btn("✏️ Своё время", "edittime:custom")])
+    done = (
+        _btn("💾 Сохранить", "edittime:done")
+        if selected
+        else _btn("💾 Без напоминаний", "edittime:done")
+    )
+    rows.append([done])
+    rows.append([_btn("❌ Отмена", "edit:cancel")])
+    return _kb(rows)
+
+
+def custom_times_kb(prefix: str) -> InlineKeyboardMarkup:
+    """Клавиатура ручного ввода времени: назад к кнопкам или отмена."""
+    cancel_data = "wizard:cancel" if prefix == "wiztime" else "edit:cancel"
+    return _kb(
+        [
+            [_btn("⬅️ К выбору времени", f"{prefix}:back")],
+            [_btn("❌ Отмена", cancel_data)],
         ]
     )
 

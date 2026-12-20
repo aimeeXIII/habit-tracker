@@ -162,7 +162,13 @@ def test_wizard_and_edit_texts(session, make_habit):
     ask = views.ask_name_text()
     assert "Шаг 1 из 4" in ask
     assert "Шаг 2 из 4" in views.ask_days_text()
-    assert "09:00" in views.ask_times_text()
+    ask_times = views.ask_times_text()
+    assert "Шаг 3 из 4" in ask_times
+    assert "кнопк" in ask_times.lower()
+    custom_times = views.ask_times_custom_text()
+    assert "09:00" in custom_times
+    assert "9 утра" in custom_times
+    assert "930" in custom_times
     assert "📚" in views.ask_emoji_text()
 
     summary = views.wizard_summary_text("<Читать>", [0, 2], ["09:00"], "📚")
@@ -176,7 +182,54 @@ def test_wizard_and_edit_texts(session, make_habit):
     assert "Что изменить" in menu_text
     assert "Читать" in menu_text
     assert "новое название" in views.ask_edit_name_text().lower()
-    assert "09:00" in views.ask_edit_times_text()
+    assert "эмодзи" in views.ask_edit_emoji_text().lower()
+    assert "Напоминания" in views.edit_times_text()
+
+
+def test_times_keyboards():
+    from habit_tracker.bot import keyboards
+
+    wizard_kb = keyboards.wizard_times_kb({"09:00"})
+    data = callback_data_of_markup(wizard_kb)
+    assert "wiztime:toggle:09:00" in data
+    assert "wiztime:toggle:21:00" in data
+    assert "wiztime:custom" in data
+    assert "wiztime:none" in data
+    assert "wiztime:done" in data
+    labels = [button.text for row in wizard_kb.inline_keyboard for button in row]
+    assert "09:00 ✓" in labels  # выбранное время помечено
+    assert "Готово ➡️" in labels
+
+    empty_kb = keyboards.wizard_times_kb(set())
+    labels_empty = [button.text for row in empty_kb.inline_keyboard for button in row]
+    assert "Готово ➡️" not in labels_empty
+    assert "Сначала выберите время" in labels_empty
+
+    edit_kb = keyboards.edit_times_kb(set())
+    data_edit = callback_data_of_markup(edit_kb)
+    assert "edittime:toggle:09:00" in data_edit
+    assert "edittime:custom" in data_edit
+    assert "edittime:done" in data_edit
+    labels_edit = [button.text for row in edit_kb.inline_keyboard for button in row]
+    assert "💾 Без напоминаний" in labels_edit
+
+    edit_selected = keyboards.edit_times_kb({"07:30"})
+    labels_selected = [button.text for row in edit_selected.inline_keyboard for button in row]
+    assert "07:30 ✓" in labels_selected  # нестандартное время тоже показывается кнопкой
+    assert "💾 Сохранить" in labels_selected
+    assert "edittime:toggle:07:30" in callback_data_of_markup(edit_selected)
+
+    custom_kb = keyboards.custom_times_kb("wiztime")
+    assert "wiztime:back" in callback_data_of_markup(custom_kb)
+
+
+def callback_data_of_markup(markup) -> list[str]:
+    return [
+        button.callback_data
+        for row in markup.inline_keyboard
+        for button in row
+        if button.callback_data
+    ]
 
 
 def test_archive_delete_tz_texts():

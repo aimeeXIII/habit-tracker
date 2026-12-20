@@ -105,7 +105,8 @@ def init(obj: CliContext) -> None:
 )
 @click.option(
     "--at", "-t", default="",
-    help="Время напоминаний: 09:00 или 09:00,20:00 (по умолчанию без напоминаний)",
+    help="Время напоминаний: 09:00,20:00 (понимает: 9, 9ч30, 930, 9 утра, 9 вечера); "
+    "по умолчанию без напоминаний",
 )
 @click.option("--desc", default=None, help="Описание привычки")
 @click.option("--emoji", default=None, help="Эмодзи привычки (по умолчанию 🎯)")
@@ -236,7 +237,10 @@ def undo(obj: CliContext, habit_ids: tuple[int, ...], day_value: datetime | None
 @click.argument("habit_id", type=int)
 @click.option("--name", default=None, help="Новое название")
 @click.option("--days", "-d", default=None, help="Новое расписание (daily, weekdays, пн,ср…)")
-@click.option("--at", "-t", default=None, help="Новые времена напоминаний (пустая строка — убрать)")
+@click.option(
+    "--at", "-t", default=None,
+    help="Новые времена напоминаний: 09:00,20:00 (пустая строка — убрать)",
+)
 @click.option("--desc", default=None, help="Новое описание (пустая строка — очистить)")
 @click.option("--emoji", default=None, help="Новый эмодзи")
 @click.pass_obj

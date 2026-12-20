@@ -74,6 +74,13 @@ async def app(tmp_path):
     db.dispose()
 
 
+async def wizard_quick_times(app: BotApp, *times: str):
+    """Шаг «время» мастера: отметить быстрые кнопки и нажать «Готово ➡️»."""
+    for value in times:
+        await app.click(f"wiztime:toggle:{value}")
+    return await app.click("wiztime:done")
+
+
 async def test_start_creates_user_and_shows_menu(app):
     requests = await app.send("/start")
     texts = " ".join(sent_texts(requests))
@@ -109,9 +116,22 @@ async def test_add_wizard_creates_habit(app):
 
     requests = await app.click("wizard:days:all")
     assert "Шаг 3 из 4" in " ".join(edited_texts(requests))
+    picker = callback_data_of(last_markup(requests, "EditMessageText"))
+    for expected in (
+        "wiztime:toggle:09:00",
+        "wiztime:toggle:21:00",
+        "wiztime:custom",
+        "wiztime:none",
+        "wiztime:done",
+    ):
+        assert expected in picker
 
-    requests = await app.send("9:00, 20:00")
-    assert "Шаг 4 из 4" in " ".join(sent_texts(requests))
+    # быстрые кнопки: отмечаем 09:00 и 20:00
+    await app.click("wiztime:toggle:09:00")
+    requests = await app.click("wiztime:toggle:20:00")
+    assert "wiztime:toggle:20:00" in callback_data_of(last_markup(requests, "EditMessageText"))
+    requests = await app.click("wiztime:done")
+    assert "Шаг 4 из 4" in " ".join(edited_texts(requests))
 
     requests = await app.send("-")
     summary = " ".join(sent_texts(requests))
@@ -147,7 +167,8 @@ async def test_add_wizard_custom_days_and_emoji(app):
     requests = await app.click("wizard:days:done")
     assert "Шаг 3 из 4" in " ".join(edited_texts(requests))
 
-    await app.send("-")  # без напоминаний
+    requests = await app.click("wiztime:none")  # без напоминаний
+    assert "Шаг 4 из 4" in " ".join(edited_texts(requests))
     await app.send("💧")
     requests = await app.click("wizard:save")
     assert "Привычка создана" in " ".join(edited_texts(requests))
@@ -168,11 +189,20 @@ async def test_add_wizard_validation_and_cancel(app):
 
     await app.send("Читать")
     await app.click("wizard:days:all")
+
+    # «Готово» без выбранного времени — подсказка, состояние не меняется
+    requests = await app.click("wiztime:done")
+    assert any("Выберите время" in answer for answer in callback_answers(requests))
+
+    # «Своё время»: сначала некорректный ввод, затем возврат к кнопкам
+    await app.click("wiztime:custom")
     requests = await app.send("25:00")
     assert "Некорректное время" in " ".join(sent_texts(requests))
+    requests = await app.click("wiztime:back")
+    assert "Шаг 3 из 4" in " ".join(edited_texts(requests))
 
-    await app.send("-")
-    await app.send("-")
+    await app.click("wiztime:none")
+    await app.send("-")  # эмодзи по умолчанию → экран подтверждения
     requests = await app.click("wizard:cancel")
     assert "отменено" in " ".join(edited_texts(requests))
 
@@ -191,7 +221,7 @@ async def test_add_wizard_duplicate_name_returns_to_name_step(app):
         await app.send("/add")
         await app.send(name)
         await app.click("wizard:days:all")
-        await app.send("-")
+        await wizard_quick_times(app, "09:00")
         await app.send("-")
         return await app.click("wizard:save")
 
@@ -328,11 +358,25 @@ async def test_edit_habit_flow(app):
     with app.db.session() as session:
         assert session.get(Habit, habit_id).name == "Новое имя"
 
-    # напоминания: ошибка, затем корректное значение
+    # напоминания: выбор кнопками
+    requests = await app.click(f"habit:edit_times:{habit_id}")
+    edited = " ".join(edited_texts(requests))
+    assert "Напоминания" in edited
+    picker = callback_data_of(last_markup(requests, "EditMessageText"))
+    for expected in ("edittime:toggle:09:00", "edittime:custom", "edittime:done"):
+        assert expected in picker
+    await app.click("edittime:toggle:09:00")
+    requests = await app.click("edittime:done")
+    assert "Сохранено" in " ".join(edited_texts(requests))
+    with app.db.session() as session:
+        assert session.get(Habit, habit_id).reminder_times == ["09:00"]
+
+    # «Своё время»: сначала ошибка, затем корректный ввод в разных форматах
     await app.click(f"habit:edit_times:{habit_id}")
+    await app.click("edittime:custom")
     requests = await app.send("99:99")
     assert "Некорректное время" in " ".join(sent_texts(requests))
-    requests = await app.send("7:30, 21:00")
+    requests = await app.send("7:30, 9 вечера")
     assert "Сохранено" in " ".join(sent_texts(requests))
     with app.db.session() as session:
         assert session.get(Habit, habit_id).reminder_times == ["07:30", "21:00"]
@@ -527,8 +571,137 @@ async def test_callback_without_message_sends_new_message(app):
 async def test_edit_times_clears_reminders(app):
     await app.send("/start")
     habit_id = app.create_habit("Привычка", reminder_times=["09:00"])
-    await app.click(f"habit:edit_times:{habit_id}")
+    requests = await app.click(f"habit:edit_times:{habit_id}")
+    # текущее время 09:00 предвыбрано — снимаем отметку и сохраняем
+    assert any("✓" in button for button in _markup_button_texts(requests))
+    await app.click("edittime:toggle:09:00")
+    requests = await app.click("edittime:done")
+    assert "Сохранено" in " ".join(edited_texts(requests))
+    with app.db.session() as session:
+        assert session.get(Habit, habit_id).reminder_times == []
+
+
+def _markup_button_texts(requests) -> list[str]:
+    for method in reversed(requests):
+        markup = getattr(method, "reply_markup", None)
+        if markup is not None:
+            return button_texts(markup)
+    return []
+
+
+async def test_times_with_spaces_accepted(app):
+    """Кейс из реального чата: пользователь ввёл «09 :00» в «Своё время»."""
+    await app.send("/start")
+    await app.send("/add")
+    await app.send("Пить воду")
+    await app.click("wizard:days:all")
+    await app.click("wiztime:custom")
+
+    requests = await app.send("09 :00, 20: 00")
+    assert "Шаг 4 из 4" in " ".join(sent_texts(requests))  # время принято
+
+    await app.send("-")
+    requests = await app.click("wizard:save")
+    assert "Привычка создана" in " ".join(edited_texts(requests))
+    with app.db.session() as session:
+        habit = session.scalars(select(Habit)).one()
+        assert habit.reminder_times == ["09:00", "20:00"]
+
+
+async def test_times_custom_formats_via_wizard(app):
+    """«Своё время» понимает разные форматы: «9 утра, 9 вечера» и т.п."""
+    await app.send("/start")
+    await app.send("/add")
+    await app.send("Зарядка")
+    await app.click("wizard:days:all")
+    await app.click("wiztime:custom")
+
+    requests = await app.send("9 утра, 9 вечера")
+    assert "Шаг 4 из 4" in " ".join(sent_texts(requests))
+    requests = await app.send("🧘")
+    summary = " ".join(sent_texts(requests))
+    assert "09:00" in summary and "21:00" in summary
+    requests = await app.click("wizard:save")
+    assert "Привычка создана" in " ".join(edited_texts(requests))
+    with app.db.session() as session:
+        habit = session.scalars(select(Habit)).one()
+        assert habit.reminder_times == ["09:00", "21:00"]
+
+
+async def test_edit_emoji_flow(app):
+    await app.send("/start")
+    habit_id = app.create_habit("Привычка")
+
+    requests = await app.click(f"habit:edit:{habit_id}")
+    assert f"habit:edit_emoji:{habit_id}" in callback_data_of(
+        last_markup(requests, "EditMessageText")
+    )
+
+    await app.click(f"habit:edit_emoji:{habit_id}")
+    requests = await app.send("🧘")
+    text = " ".join(sent_texts(requests))
+    assert "Сохранено" in text and "🧘" in text
+    with app.db.session() as session:
+        assert session.get(Habit, habit_id).emoji == "🧘"
+
+    # «-» возвращает эмодзи по умолчанию
+    await app.click(f"habit:edit_emoji:{habit_id}")
     requests = await app.send("-")
     assert "Сохранено" in " ".join(sent_texts(requests))
     with app.db.session() as session:
-        assert session.get(Habit, habit_id).reminder_times == []
+        assert session.get(Habit, habit_id).emoji == "🎯"
+
+
+async def test_commands_work_during_wizard(app):
+    """Команды не должны «съедаться» мастером как текст."""
+    await app.send("/start")
+    await app.send("/add")  # состояние: ожидаем название
+
+    # /today во время мастера открывает чек-лист и сбрасывает мастер
+    requests = await app.send("/today")
+    assert "Сегодня" in " ".join(sent_texts(requests))
+    with app.db.session() as session:
+        assert session.scalar(select(func.count()).select_from(Habit)) == 0
+
+    # теперь обычный текст уходит в fallback, а не в мастер
+    requests = await app.send("просто текст")
+    assert "Не понял" in " ".join(sent_texts(requests))
+
+    # неизвестная команда во время мастера — «не знаю такой команды»
+    await app.send("/add")
+    requests = await app.send("/unknown")
+    assert "Не знаю такой команды" in " ".join(sent_texts(requests))
+    with app.db.session() as session:
+        assert session.scalar(select(func.count()).select_from(Habit)) == 0
+
+    # /cancel из мастера
+    await app.send("/add")
+    requests = await app.send("/cancel")
+    assert "отменено" in " ".join(sent_texts(requests)).lower()
+
+
+async def test_commands_work_during_edit_state(app):
+    await app.send("/start")
+    habit_id = app.create_habit("Привычка")
+    await app.click(f"habit:edit_name:{habit_id}")
+
+    requests = await app.send("/habits")
+    assert "Мои привычки" in " ".join(sent_texts(requests))
+    assert f"habit:open:{habit_id}" in callback_data_of(last_markup(requests, "SendMessage"))
+
+    # состояние сброшено — имя не изменилось
+    with app.db.session() as session:
+        assert session.get(Habit, habit_id).name == "Привычка"
+
+
+async def test_restore_conflict_alert(app):
+    await app.send("/start")
+    old_id = app.create_habit("Читать")
+    with app.db.session() as session:
+        habits_service.set_active(session, session.get(Habit, old_id), False)
+    app.create_habit("читать")  # новая активная с тем же названием
+
+    requests = await app.click(f"habit:restore:{old_id}")
+    assert any("уже существует" in answer for answer in callback_answers(requests))
+    with app.db.session() as session:
+        assert session.get(Habit, old_id).is_active is False

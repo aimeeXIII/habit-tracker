@@ -108,29 +108,118 @@ def parse_days(raw: str) -> list[int]:
     return validate_days(days)
 
 
+_NO_TIME_WORDS = {"", "-", "—", "–", "нет", "none", "off", "без напоминаний", "no"}
+
+# Маркеры времени суток: «утра»/«am» — как есть, «вечера»/«pm» — +12 часов.
+_AM_WORDS = {"am", "a.m", "a.m.", "утра", "утром", "ночи", "ночью"}
+_PM_WORDS = {"pm", "p.m", "p.m.", "вечера", "вечером", "дня", "днем", "днём"}
+
+# Слова-связки между числом и маркером: «9 часов вечера», «9 ч 30», «9:30 минут».
+_CLOCK_WORDS = (
+    r"(?:am|pm|a\.m\.?|p\.m\.?|утра|утром|вечера|вечером|дня|днем|днём|ночи|ночью|"
+    r"час(?:ов|а)?|ч\.?|h|минут(?:ы|а)?|мин\.?)"
+)
+
+
+def _normalize_time_text(raw: str) -> str:
+    """Нижний регистр, единые разделители, без предлогов и хвостовой пунктуации."""
+    text = (raw or "").strip().lower().replace("ё", "е")
+    text = text.replace("：", ":").replace("–", "-").replace("—", "-")
+    text = text.rstrip(",;. ")
+    text = re.sub(r"^(?:в|во|на|at)\s+", "", text)
+    return text
+
+
 def parse_time(raw: str) -> str:
-    """Привести время к формату ЧЧ:ММ. Принимает ``9``, ``9:5``? нет — ``9:00``, ``09:00``."""
-    text = (raw or "").strip().replace(".", ":")
+    """Привести время к формату ЧЧ:ММ.
+
+    Поддерживаются форматы: ``9``, ``09``, ``9:5``, ``9:30``, ``9.30``, ``9-30``,
+    ``09 : 30``, ``930``, ``0930``, ``9ч30``, ``9 ч 30``, ``9 часов 30 минут``,
+    ``9 утра``, ``9 вечера``, ``9 pm``, ``12 am``, ``в 9 утра``, ``полдень``, ``полночь``.
+    """
+    original = (raw or "").strip()
+    text = _normalize_time_text(original)
+    if not text:
+        raise ValidationError(
+            f"Некорректное время: «{original}». Формат: ЧЧ:ММ, например 09:00"
+        )
+
+    meridiem: str | None = None
+    match_meridiem = re.search(rf"^(.*?)\s*({_CLOCK_WORDS}\.?)$", text)
+    if match_meridiem:
+        base, marker = match_meridiem.group(1).strip(), match_meridiem.group(2).rstrip(".")
+        if base and marker in (_AM_WORDS | _PM_WORDS):
+            meridiem = "am" if marker in _AM_WORDS else "pm"
+            text = base
+        elif base and marker in {"ч", "h", "час", "часа", "часов"}:
+            text = base  # «9 часов» → «9»
+        elif base and marker.startswith(("минут", "мин")):
+            text = base  # «9:30 минут» → «9:30»
+        elif base and marker in {"ч", "h"}:
+            text = base
+
+    if text in {"полдень", "noon"}:
+        return "12:00"
+    if text in {"полночь", "midnight"}:
+        return "00:00"
+
+    # «9ч30» / «9 ч 30» / «9 часов 30» → «9:30»; «9ч» / «9 часов» → «9»
+    text = re.sub(r"\s*(?:час(?:ов|а)?|ч\.?|h)\s*(?=\d)", ":", text)
+    text = re.sub(r"\s*(?:час(?:ов|а)?|ч\.?|h)\s*$", "", text)
+    text = re.sub(r"\s*(?:минут(?:ы|а)?|мин\.?)\s*$", "", text)
+    # «09 : 30», «9.30», «9-30» → «09:30» / «9:30»
+    text = re.sub(r"\s*[:.\-]\s*", ":", text).strip()
+
     if re.fullmatch(r"\d{1,2}", text):  # «9» → «09:00»
         text = f"{text}:00"
+    elif re.fullmatch(r"\d{3,4}", text):  # «930» → «09:30», «0930» → «09:30»
+        digits = text.zfill(4)
+        text = f"{digits[:2]}:{digits[2:]}"
+
     match = re.fullmatch(r"(\d{1,2}):(\d{1,2})", text)
     if not match:
-        raise ValidationError(f"Некорректное время: «{raw}». Формат: ЧЧ:ММ, например 09:00")
+        raise ValidationError(
+            f"Некорректное время: «{original}». Формат: ЧЧ:ММ, например 09:00"
+        )
     hours, minutes = int(match.group(1)), int(match.group(2))
+    if meridiem == "am" and hours == 12:
+        hours = 0
+    elif meridiem == "pm" and hours < 12:
+        hours += 12
     if not (0 <= hours <= 23 and 0 <= minutes <= 59):
-        raise ValidationError(f"Некорректное время: «{raw}». Часы 00–23, минуты 00–59")
+        raise ValidationError(f"Некорректное время: «{original}». Часы 00–23, минуты 00–59")
     return f"{hours:02d}:{minutes:02d}"
 
 
 def parse_times(raw: str) -> list[str]:
-    """Разобрать список времён напоминаний: ``09:00, 20:00``; «-» — без напоминаний."""
-    text = (raw or "").strip().lower()
-    if text in {"", "-", "—", "нет", "none", "off", "без напоминаний"}:
+    """Разобрать список времён напоминаний.
+
+    Разделители — запятая, точка с запятой, перевод строки или пробел:
+    ``09:00, 20:00``, ``9 утра, 9 вечера``, ``09:00 20:00``, ``9, 12, 18``.
+    «-» — без напоминаний.
+    """
+    text = _normalize_time_text(raw)
+    if text in _NO_TIME_WORDS:
         return []
-    tokens = [t for t in re.split(r"[\s,;]+", text) if t]
-    if len(tokens) > MAX_REMINDER_TIMES:
+
+    results: set[str] = set()
+    chunks = [chunk.strip() for chunk in re.split(r"[,;\n]+", text) if chunk.strip()]
+    for chunk in chunks:
+        try:
+            results.add(parse_time(chunk))
+            continue
+        except ValidationError:
+            pass
+        # внутри одного чанка может быть несколько времён через пробел:
+        # «09:00 20:00», «9 am 9 pm», «9 утра 9 вечера»
+        glued = re.sub(rf"(?<=\d)\s+(?={_CLOCK_WORDS}(?=\s|$))", "_", chunk)
+        for token in glued.split():
+            results.add(parse_time(token.replace("_", " ")))
+        if len(results) > MAX_REMINDER_TIMES:
+            raise ValidationError(f"Слишком много напоминаний: максимум {MAX_REMINDER_TIMES}")
+    if len(results) > MAX_REMINDER_TIMES:
         raise ValidationError(f"Слишком много напоминаний: максимум {MAX_REMINDER_TIMES}")
-    return sorted({parse_time(t) for t in tokens})
+    return sorted(results)
 
 
 def validate_reminder_times(times: Iterable[str]) -> list[str]:

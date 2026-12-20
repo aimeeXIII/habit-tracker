@@ -161,8 +161,13 @@ def update_habit(
 
 
 def set_active(session: Session, habit: Habit, active: bool) -> Habit:
-    """Архивировать (active=False) или восстановить (active=True) привычку."""
+    """Архивировать (active=False) или восстановить (active=True) привычку.
+
+    При восстановлении проверяется уникальность названия среди активных привычек:
+    пока привычка лежала в архиве, пользователь мог создать новую с тем же именем.
+    """
     if active:
+        _ensure_unique_name(session, habit.user_id, habit.name, exclude_id=habit.id)
         habit.is_active = True
         habit.archived_at = None
     else:

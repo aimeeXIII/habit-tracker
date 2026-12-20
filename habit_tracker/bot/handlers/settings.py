@@ -78,10 +78,12 @@ async def settings_fallback(message: Message) -> None:
 
 def build_router() -> Router:
     router = Router(name="settings")
+    not_command = ~F.text.startswith("/")
+
     router.message.register(cmd_tz, Command("tz"))
     router.callback_query.register(cb_tz_menu, F.data == "tz:menu")
     router.callback_query.register(cb_tz_set, F.data.startswith("tz:set:"))
     router.callback_query.register(cb_tz_custom, F.data == "tz:custom")
-    router.message.register(msg_tz_custom, SettingsFlow.waiting_tz, F.text)
-    router.message.register(settings_fallback, StateFilter(SettingsFlow))
+    router.message.register(msg_tz_custom, SettingsFlow.waiting_tz, F.text, not_command)
+    router.message.register(settings_fallback, StateFilter(SettingsFlow), not_command)
     return router

@@ -218,6 +218,22 @@ def test_archive_and_restore(session, user):
     assert habit.archived_at is None
 
 
+def test_restore_conflicts_with_new_active_habit(session, user):
+    old = habits_service.create_habit(session, user, "Читать", start_date=date(2026, 1, 5))
+    habits_service.set_active(session, old, False)
+    # пока старая в архиве, пользователь создал новую с тем же названием
+    fresh = habits_service.create_habit(session, user, "читать", start_date=date(2026, 1, 5))
+    with pytest.raises(ConflictError):
+        habits_service.set_active(session, old, True)
+    assert old.is_active is False
+
+    # переименовали — восстановление снова возможно
+    habits_service.update_habit(session, old, name="Читать (старая)")
+    habits_service.set_active(session, old, True)
+    assert old.is_active is True
+    assert fresh.is_active is True
+
+
 def test_delete_habit_cascades(session, user):
     habit = habits_service.create_habit(session, user, "Читать", start_date=date(2026, 1, 5))
     session.add(Completion(habit_id=habit.id, completed_on=date(2026, 1, 5)))

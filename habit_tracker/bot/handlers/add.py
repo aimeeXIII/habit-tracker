@@ -1,4 +1,8 @@
-"""Мастер создания привычки: /add и кнопка «Новая привычка»."""
+"""Мастер создания привычки: /add и кнопка «Новая привычка».
+
+Шаги: название → дни недели → время напоминаний (кнопки быстрого выбора
+или «Своё время» текстом) → эмодзи → подтверждение.
+"""
 
 from __future__ import annotations
 
@@ -14,17 +18,19 @@ from sqlalchemy.orm import Session
 from habit_tracker.bot import views
 from habit_tracker.bot.keyboards import (
     cancel_kb,
+    custom_times_kb,
     habit_card_kb,
     wizard_confirm_kb,
     wizard_days_custom_kb,
     wizard_days_preset_kb,
+    wizard_times_kb,
 )
-from habit_tracker.bot.ui import edit_screen, parse_callback_int
+from habit_tracker.bot.ui import edit_screen, parse_callback_int, time_from_callback
 from habit_tracker.db.models import User
 from habit_tracker.errors import ConflictError, ValidationError
 from habit_tracker.services import habits as habits_service
 from habit_tracker.services import stats as stats_service
-from habit_tracker.utils.time import parse_times
+from habit_tracker.utils.time import MAX_REMINDER_TIMES, parse_times
 
 MAX_EMOJI_LENGTH = 16
 
@@ -32,7 +38,8 @@ MAX_EMOJI_LENGTH = 16
 class AddHabit(StatesGroup):
     name = State()
     days = State()
-    times = State()
+    times = State()  # выбор времени кнопками
+    times_custom = State()  # ручной ввод времени текстом
     emoji = State()
     confirm = State()
 
@@ -64,25 +71,34 @@ async def process_name(message: Message, state: FSMContext) -> None:
     await message.answer(views.ask_days_text(), reply_markup=wizard_days_preset_kb())
 
 
-async def _go_to_times(callback: CallbackQuery, state: FSMContext) -> None:
+async def _show_times_step(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(AddHabit.times)
-    await edit_screen(callback, views.ask_times_text(), cancel_kb())
+    await state.update_data(selected_times=[])
+    await edit_screen(callback, views.ask_times_text(), wizard_times_kb(set()))
     await callback.answer()
 
 
+async def _go_to_emoji(callback: CallbackQuery, state: FSMContext, times: list[str]) -> None:
+    await state.update_data(times=times)
+    await state.set_state(AddHabit.emoji)
+    await edit_screen(callback, views.ask_emoji_text(), cancel_kb())
+
+
+# ── Шаг 2: дни недели ───────────────────────────────────────────────────────
+
 async def days_all(callback: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(days=list(range(7)))
-    await _go_to_times(callback, state)
+    await _show_times_step(callback, state)
 
 
 async def days_weekdays(callback: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(days=[0, 1, 2, 3, 4])
-    await _go_to_times(callback, state)
+    await _show_times_step(callback, state)
 
 
 async def days_weekends(callback: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(days=[5, 6])
-    await _go_to_times(callback, state)
+    await _show_times_step(callback, state)
 
 
 async def days_custom(callback: CallbackQuery, state: FSMContext) -> None:
@@ -114,26 +130,82 @@ async def days_done(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Выберите хотя бы один день", show_alert=True)
         return
     await state.update_data(days=selected)
-    await _go_to_times(callback, state)
+    await _show_times_step(callback, state)
 
 
 async def days_none(callback: CallbackQuery) -> None:
     await callback.answer("Выберите хотя бы один день", show_alert=True)
 
 
-async def process_times(message: Message, state: FSMContext) -> None:
+# ── Шаг 3: время напоминаний (кнопки) ───────────────────────────────────────
+
+async def times_toggle(callback: CallbackQuery, state: FSMContext) -> None:
+    value = time_from_callback(callback.data)
+    if value is None:
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+    data = await state.get_data()
+    selected = set(data.get("selected_times", []))
+    if value in selected:
+        selected.discard(value)
+    else:
+        if len(selected) >= MAX_REMINDER_TIMES:
+            await callback.answer(
+                f"Слишком много напоминаний: максимум {MAX_REMINDER_TIMES}", show_alert=True
+            )
+            return
+        selected.add(value)
+    await state.update_data(selected_times=sorted(selected))
+    await edit_screen(callback, views.ask_times_text(), wizard_times_kb(selected))
+    await callback.answer()
+
+
+async def times_done(callback: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    selected = sorted(set(data.get("selected_times", [])))
+    if not selected:
+        await callback.answer(
+            "Выберите время на кнопках или нажмите «🚫 Без напоминаний»", show_alert=True
+        )
+        return
+    await _go_to_emoji(callback, state, selected)
+    await callback.answer("Принято")
+
+
+async def times_none(callback: CallbackQuery, state: FSMContext) -> None:
+    await _go_to_emoji(callback, state, [])
+    await callback.answer("Без напоминаний")
+
+
+async def times_custom(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(AddHabit.times_custom)
+    await edit_screen(callback, views.ask_times_custom_text(), custom_times_kb("wiztime"))
+    await callback.answer()
+
+
+async def times_custom_back(callback: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    selected = set(data.get("selected_times", []))
+    await state.set_state(AddHabit.times)
+    await edit_screen(callback, views.ask_times_text(), wizard_times_kb(selected))
+    await callback.answer()
+
+
+async def process_times_custom(message: Message, state: FSMContext) -> None:
     try:
         times = parse_times(message.text or "")
     except ValidationError as exc:
         await message.answer(
-            f"⚠️ {escape(str(exc))}\n\nПопробуйте ещё раз.\n{views.ask_times_text()}",
-            reply_markup=cancel_kb(),
+            f"⚠️ {escape(str(exc))}\n\n{views.ask_times_custom_text()}",
+            reply_markup=custom_times_kb("wiztime"),
         )
         return
     await state.update_data(times=times)
     await state.set_state(AddHabit.emoji)
     await message.answer(views.ask_emoji_text(), reply_markup=cancel_kb())
 
+
+# ── Шаг 4: эмодзи и подтверждение ───────────────────────────────────────────
 
 async def process_emoji(message: Message, state: FSMContext) -> None:
     raw = (message.text or "").strip()
@@ -196,10 +268,15 @@ async def add_fallback(message: Message) -> None:
 
 def build_router() -> Router:
     router = Router(name="add")
+    # Текст, начинающийся с «/», — это команда, а не ввод мастера:
+    # такие сообщения должны доходить до соответствующих командных роутеров.
+    not_command = ~F.text.startswith("/")
+
     router.message.register(cmd_add, Command("add"))
     router.callback_query.register(cb_wizard_start, F.data == "wizard:start")
 
-    router.message.register(process_name, AddHabit.name, F.text)
+    router.message.register(process_name, AddHabit.name, F.text, not_command)
+
     router.callback_query.register(days_all, AddHabit.days, F.data == "wizard:days:all")
     router.callback_query.register(days_weekdays, AddHabit.days, F.data == "wizard:days:weekdays")
     router.callback_query.register(
@@ -212,9 +289,22 @@ def build_router() -> Router:
     router.callback_query.register(days_done, AddHabit.days, F.data == "wizard:days:done")
     router.callback_query.register(days_none, AddHabit.days, F.data == "wizard:days:none")
 
-    router.message.register(process_times, AddHabit.times, F.text)
-    router.message.register(process_emoji, AddHabit.emoji, F.text)
+    router.callback_query.register(
+        times_toggle, AddHabit.times, F.data.startswith("wiztime:toggle:")
+    )
+    router.callback_query.register(times_done, AddHabit.times, F.data == "wiztime:done")
+    router.callback_query.register(times_none, AddHabit.times, F.data == "wiztime:none")
+    router.callback_query.register(times_custom, AddHabit.times, F.data == "wiztime:custom")
+
+    router.callback_query.register(
+        times_custom_back, AddHabit.times_custom, F.data == "wiztime:back"
+    )
+    router.message.register(
+        process_times_custom, AddHabit.times_custom, F.text, not_command
+    )
+
+    router.message.register(process_emoji, AddHabit.emoji, F.text, not_command)
     router.callback_query.register(wizard_save, AddHabit.confirm, F.data == "wizard:save")
 
-    router.message.register(add_fallback, StateFilter(AddHabit))
+    router.message.register(add_fallback, StateFilter(AddHabit), not_command)
     return router

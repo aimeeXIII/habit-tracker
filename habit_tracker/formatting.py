@@ -83,12 +83,16 @@ def cell_icon(cell: DayCell) -> str:
 
 
 def format_strip(cells: Sequence[DayCell], with_weekdays: bool = True) -> str:
-    """Строка-«светофор» по дням: ``Пн✅ Вт⬜ Ср· …``."""
+    """Строка-«светофор» по дням: ``Пн✅ Вт⬜ Ср· …``.
+
+    День недели и иконка склеены неразрывным пробелом: в мессенджере при переносе
+    строки иконка не оторвётся от своего дня.
+    """
     parts: list[str] = []
     for cell in cells:
         icon = cell_icon(cell)
         if with_weekdays:
-            parts.append(f"{WEEKDAYS_SHORT[cell.day.weekday()]}{icon}")
+            parts.append(f"{WEEKDAYS_SHORT[cell.day.weekday()]}\u00a0{icon}")
         else:
             parts.append(icon)
     return " ".join(parts)

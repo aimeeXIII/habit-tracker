@@ -137,4 +137,7 @@ async def test_scheduler_job_registered(db):
     job = scheduler.get_job("due-notifications")
     assert job is not None
     assert job.trigger.interval.total_seconds() == 15
+    # первый тик — сразу после старта, чтобы не пропустить текущую минуту
+    assert job.next_run_time is not None
+    assert job.next_run_time.year >= 2026
     await bot.session.close()

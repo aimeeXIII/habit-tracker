@@ -22,7 +22,7 @@ from habit_tracker.bot.keyboards import (
 )
 from habit_tracker.bot.ui import edit_screen, parse_callback_int
 from habit_tracker.db.models import User
-from habit_tracker.errors import NotFoundError
+from habit_tracker.errors import ConflictError, NotFoundError
 from habit_tracker.services import completions as completions_service
 from habit_tracker.services import habits as habits_service
 from habit_tracker.services import stats as stats_service
@@ -130,7 +130,11 @@ async def cb_habit_restore(
     except NotFoundError as exc:
         await callback.answer(str(exc), show_alert=True)
         return
-    habits_service.set_active(session, habit, True)
+    try:
+        habits_service.set_active(session, habit, True)
+    except ConflictError as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
     item = stats_service.habit_stats(session, habit)
     await edit_screen(callback, views.habit_card_text(item), habit_card_kb(item))
     await callback.answer("♻️ Привычка восстановлена")

@@ -5,6 +5,9 @@ from __future__ import annotations
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
+from habit_tracker.errors import ValidationError
+from habit_tracker.utils.time import parse_time
+
 
 async def edit_screen(
     callback: CallbackQuery,
@@ -35,4 +38,17 @@ def parse_callback_int(raw: str | None) -> int | None:
     try:
         return int(raw)
     except (TypeError, ValueError):
+        return None
+
+
+def time_from_callback(data: str | None) -> str | None:
+    """Извлечь и провалидировать время из ``callback_data`` вида ``prefix:action:09:00``."""
+    if not data:
+        return None
+    parts = data.split(":", 2)
+    if len(parts) != 3:
+        return None
+    try:
+        return parse_time(parts[2])
+    except ValidationError:
         return None

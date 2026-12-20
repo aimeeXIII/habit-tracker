@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from aiogram import Bot
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -60,7 +60,11 @@ async def dispatch_due_notifications(
 
 
 def create_scheduler(bot: Bot, db: Database, interval_seconds: int) -> AsyncIOScheduler:
-    """Создать AsyncIOScheduler с периодической проверкой напоминаний."""
+    """Создать AsyncIOScheduler с периодической проверкой напоминаний.
+
+    Первый тик выполняется сразу после старта: если бот запустился посреди
+    «минуты напоминания» (например, в 09:00:40), напоминание всё равно уйдёт.
+    """
     scheduler = AsyncIOScheduler(timezone="UTC")
     scheduler.add_job(
         dispatch_due_notifications,
@@ -69,5 +73,6 @@ def create_scheduler(bot: Bot, db: Database, interval_seconds: int) -> AsyncIOSc
         max_instances=1,
         coalesce=True,
         id="due-notifications",
+        next_run_time=datetime.now(timezone.utc),
     )
     return scheduler
