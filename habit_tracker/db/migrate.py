@@ -32,6 +32,9 @@ def run_migrations(database_url: str | None = None) -> str:
         config = Config(str(ini_path))
         config.set_main_option("script_location", str(migrations_dir))
         config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+        # Не даём Alembic перенастраивать logging приложения через alembic.ini:
+        # логированием управляет setup_logging() интерфейса (CLI/бота).
+        config.attributes["configure_logger"] = False
         command.upgrade(config, "head")
         return "alembic"
 

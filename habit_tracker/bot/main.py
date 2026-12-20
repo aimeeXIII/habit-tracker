@@ -76,13 +76,15 @@ def create_dispatcher(db: Database) -> Dispatcher:
 async def run_bot() -> None:
     """Полный жизненный цикл бота: миграции, polling, планировщик."""
     settings = get_settings()
-    setup_logging(settings.log_level)
     if not settings.has_telegram_token:
         raise RuntimeError(
             "TELEGRAM_BOT_TOKEN не задан. Укажите токен в .env и повторите запуск."
         )
 
+    # Миграции выполняем до настройки логирования: Alembic перенастраивает
+    # logging через alembic.ini, и наш уровень/формат должны применяться после.
     method = run_migrations(settings.database_url)
+    setup_logging(settings.log_level)
     logger.info("Схема базы данных актуальна (%s)", method)
 
     db = Database(settings.database_url)
