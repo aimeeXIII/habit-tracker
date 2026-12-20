@@ -127,6 +127,10 @@ def create_scheduler(bot: Bot, db: Database, interval_seconds: int) -> AsyncIOSc
     «минуты напоминания» (например, в 09:00:40), напоминание всё равно уйдёт.
     """
     start_now = datetime.now(timezone.utc)
+    # misfire_grace_time: между созданием планировщика и его стартом проходит
+    # несколько секунд (вызовы Telegram API), поэтому первому тику нужен запас,
+    # иначе APScheduler сочтёт его «пропущенным» и отложит проверку на интервал.
+    grace = max(10, interval_seconds)
     scheduler = AsyncIOScheduler(timezone="UTC")
     scheduler.add_job(
         dispatch_due_notifications,
@@ -134,6 +138,7 @@ def create_scheduler(bot: Bot, db: Database, interval_seconds: int) -> AsyncIOSc
         args=(bot, db),
         max_instances=1,
         coalesce=True,
+        misfire_grace_time=grace,
         id="due-notifications",
         next_run_time=start_now,
     )
@@ -143,6 +148,7 @@ def create_scheduler(bot: Bot, db: Database, interval_seconds: int) -> AsyncIOSc
         args=(bot, db),
         max_instances=1,
         coalesce=True,
+        misfire_grace_time=grace,
         id="weekly-digests",
         next_run_time=start_now,
     )
